@@ -1,6 +1,6 @@
 # NexusDrive-ETL-pipeline-Airflow
 
-ETL pipeline for fetching Weather, Traffic, and Delivery data, and loading it into PostgreSQL.
+Apache Airflow prototype for logistics ETL: fetch delivery and weather files from S3-compatible MinIO, parallelize city-level enrichment with PythonOperator and TaskGroup, combine data with pandas and hand the output to PostgreSQL.
 
 ![Pipeline Architecture](images/Screenshot%20from%202025-11-05%2007-15-36.png)
 
@@ -40,7 +40,7 @@ The pipeline is designed to handle multi-city delivery data processing with para
 
 1. **Clone the Repository**:
    ```bash
-   git clone https://github.com/your-repo/NexusDrive-ETL-pipeline-Airflow.git
+   git clone https://github.com/Muhammad-Hamza-Khan-03/NexusDrive-ETL-pipeline-Airflow.git
    cd NexusDrive-ETL-pipeline-Airflow
    ```
 
@@ -58,9 +58,7 @@ The pipeline is designed to handle multi-city delivery data processing with para
    ```
 
 4. **Access Airflow**:
-   Open your browser and navigate to `http://localhost:8080`. Use the default credentials:
-   - Username: `airflow`
-   - Password: `airflow`
+   Open your browser and navigate to `http://localhost:8080`. Sign in with the local credentials configured for your development stack. Do not expose this development instance publicly.
 
    ![Airflow UI](images/Screenshot%20from%202025-11-05%2007-16-09.png)
 
@@ -113,7 +111,7 @@ The pipeline processes data for multiple cities (jl, yt, hz, cq, sh) in parallel
 - **Transform**: Enriches delivery data with weather conditions, traffic patterns, and vehicle information
 - **Load**: Combines all enriched datasets and stores them in PostgreSQL
 
-Each city is processed independently in parallel, ensuring optimal performance and scalability.
+Each city is processed independently in parallel, without implying a production throughput benchmark.
 
 ## Contributing
 
