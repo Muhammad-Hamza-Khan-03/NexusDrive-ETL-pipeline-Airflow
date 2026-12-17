@@ -1,6 +1,6 @@
 # NexusDrive-ETL-pipeline-Airflow
 
-Apache Airflow prototype for logistics ETL: fetch delivery and weather files from S3-compatible MinIO, parallelize city-level enrichment with PythonOperator and TaskGroup, combine data with pandas and hand the output to PostgreSQL.
+Apache Airflow prototype for logistics ETL: fetch delivery and weather files from S3-compatible MinIO, parallelize city-level enrichment with PythonOperator and TaskGroup, combine data with pandas and write the resulting CSV to MinIO.
 
 ![Pipeline Architecture](images/Screenshot%20from%202025-11-05%2007-15-36.png)
 
@@ -18,16 +18,20 @@ Apache Airflow prototype for logistics ETL: fetch delivery and weather files fro
 
 ## Overview
 
-This project implements an ETL (Extract, Transform, Load) pipeline using Apache Airflow. The pipeline processes delivery data, weather data, and traffic data, enriches them, and aligns them with Amazon delivery data. The final output is stored in a PostgreSQL database.
+This project implements an ETL (Extract, Transform, Load) pipeline using Apache Airflow. The pipeline processes delivery data, weather data, and traffic data, enriches them, and aligns them with Amazon delivery data. The current DAG writes a combined CSV to MinIO; loading that CSV into a separate analytics database is not implemented.
 
 The pipeline is designed to handle multi-city delivery data processing with parallel task execution, ensuring efficient data processing and transformation.
+
+## Pipeline output
+
+The Apache Airflow DAG uses pandas for data cleaning, data normalization and data transformation. It standardizes timestamps, computes ETA, and writes per-city files and a combined CSV to S3-compatible MinIO. The final database load is not implemented by this DAG; the PostgreSQL service in the development Compose stack holds Airflow metadata.
 
 ## Features
 
 - **Data Extraction**: Fetches delivery and weather data from MinIO (S3-compatible storage).
 - **Data Transformation**: Enriches delivery data with weather, traffic, and vehicle data.
-- **Data Alignment**: Aligns enriched data with Amazon delivery data.
-- **Data Loading**: Stores the final aligned dataset in PostgreSQL.
+- **Schema alignment:** helper functions describe how another delivery dataset can be aligned; the current DAG consolidates the city datasets.
+- **Data Loading:** Stores the combined output in MinIO.
 
 ## Prerequisites
 
@@ -88,7 +92,7 @@ NexusDrive-ETL-pipeline-Airflow/
 ## Key Components
 
 - **MinIO**: Used as the storage backend for delivery and weather data.
-- **PostgreSQL**: Stores the final aligned dataset.
+- **PostgreSQL:** Holds Airflow’s metadata in the local stack, not the combined output.
 - **Airflow**: Orchestrates the ETL pipeline.
 
 ## Usage
@@ -100,7 +104,7 @@ NexusDrive-ETL-pipeline-Airflow/
 
 2. Trigger the DAG in the Airflow UI.
 
-3. Monitor the DAG execution and verify the output in PostgreSQL.
+3. Monitor the DAG execution and verify the combined CSV in MinIO.
 
    ![DAG Execution View](images/Screenshot%20from%202025-11-05%2007-41-24.png)
 
@@ -109,7 +113,7 @@ NexusDrive-ETL-pipeline-Airflow/
 The pipeline processes data for multiple cities (jl, yt, hz, cq, sh) in parallel:
 - **Extract**: Downloads delivery and weather data from MinIO for each city
 - **Transform**: Enriches delivery data with weather conditions, traffic patterns, and vehicle information
-- **Load**: Combines all enriched datasets and stores them in PostgreSQL
+- **Load:** Combines the enriched city datasets and saves the CSV in MinIO
 
 Each city is processed independently in parallel, without implying a production throughput benchmark.
 
