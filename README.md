@@ -1,126 +1,120 @@
-# NexusDrive-ETL-pipeline-Airflow
+# NexusDrive ETL pipeline: Apache Airflow, MinIO and pandas
 
-Apache Airflow prototype for logistics ETL: fetch delivery and weather files from S3-compatible MinIO, parallelize city-level enrichment with PythonOperator and TaskGroup, combine data with pandas and write the resulting CSV to MinIO.
+This repository is the data pipeline for [NexusDrive](https://github.com/Muhammad-Hamza-Khan-03/NexusDrive), a delivery ETA prediction project. It is an Apache Airflow 3 DAG that downloads delivery and weather CSVs for five cities from MinIO (S3-compatible object storage), joins and enriches them with pandas, computes the ETA target in minutes, and writes one combined training CSV back to MinIO. The whole stack runs locally with Docker Compose.
 
-![Pipeline Architecture](images/Screenshot%20from%202025-11-05%2007-15-36.png)
+**Topics:** data engineering · ETL · Apache Airflow · DAG · CeleryExecutor · MinIO · S3 · pandas · Docker Compose · PostgreSQL · Redis · data pipeline
 
-## Table of Contents
+[Model API repo](https://github.com/Muhammad-Hamza-Khan-03/NexusDrive) · [Dashboard repo](https://github.com/Muhammad-Hamza-Khan-03/NexusDrive-Web-frontend)
 
-- [Overview](#overview)
-- [Features](#features)
-- [Prerequisites](#prerequisites)
-- [Setup Instructions](#setup-instructions)
-- [Project Structure](#project-structure)
-- [Key Components](#key-components)
-- [Usage](#usage)
-- [Contributing](#contributing)
-- [License](#license)
+## What it does
 
-## Overview
+- Defines one task per city (`jl`, `yt`, `hz`, `cq`, `sh`) inside an Airflow `TaskGroup`.
+- Each city task downloads its delivery and weather files, joins weather onto each delivery, adds rule-based traffic and vehicle labels, and computes `ETA_target = delivery_time - accept_time` in minutes.
+- Writes each enriched city file to `Enriched/`, then a combine task concatenates them into `Final/combined_enriched.csv` and passes the S3 key on through XCom.
+- Runs daily (`@daily`, no catchup, one retry per task).
 
-This project implements an ETL (Extract, Transform, Load) pipeline using Apache Airflow. The pipeline processes delivery data, weather data, and traffic data, enriches them, and aligns them with Amazon delivery data. The current DAG writes a combined CSV to MinIO; loading that CSV into a separate analytics database is not implemented.
+## Architecture
 
-The pipeline is designed to handle multi-city delivery data processing with parallel task execution, ensuring efficient data processing and transformation.
+```mermaid
+flowchart LR
+  subgraph MinIO["MinIO bucket: pickup-delivery"]
+    raw[("delivery/delivery_&lt;city&gt;.csv<br/>weather/&lt;city&gt;_weather.csv")]
+    enr[("Enriched/enriched_&lt;city&gt;.csv")]
+    fin[("Final/combined_enriched.csv")]
+  end
+  subgraph DAG["Airflow DAG: etl_delivery_pipeline"]
+    subgraph TG["TaskGroup process_cities"]
+      t1["Extract_data_jl"]
+      t2["Extract_data_yt"]
+      t3["Extract_data_hz"]
+      t4["Extract_data_cq"]
+      t5["Extract_data_sh"]
+    end
+    comb["Join_and_Transform_data"]
+    load["Load_Data"]
+  end
+  raw --> TG
+  TG --> enr
+  enr --> comb --> fin
+  comb --> load
+  fin -. "training data for" .-> api["NexusDrive model training"]
+```
 
-## Pipeline output
+The Compose stack runs Airflow with the CeleryExecutor: an API server, scheduler, DAG processor, worker and triggerer, with PostgreSQL for Airflow metadata, Redis as the Celery broker, Flower for worker monitoring, and MinIO for the data.
 
-The Apache Airflow DAG uses pandas for data cleaning, data normalization and data transformation. It standardizes timestamps, computes ETA, and writes per-city files and a combined CSV to S3-compatible MinIO. The final database load is not implemented by this DAG; the PostgreSQL service in the development Compose stack holds Airflow metadata.
+## Tech stack
 
-## Features
+| Layer | Tools |
+|---|---|
+| Orchestration | Apache Airflow 3.1 (PythonOperator, TaskGroup, XCom), CeleryExecutor |
+| Storage | MinIO (S3 API) through Airflow's `S3Hook` |
+| Processing | Python, pandas |
+| Airflow backend | PostgreSQL 16 (metadata), Redis 7 (Celery broker), Flower |
+| Runtime | Docker, Docker Compose |
 
-- **Data Extraction**: Fetches delivery and weather data from MinIO (S3-compatible storage).
-- **Data Transformation**: Enriches delivery data with weather, traffic, and vehicle data.
-- **Schema alignment:** helper functions describe how another delivery dataset can be aligned; the current DAG consolidates the city datasets.
-- **Data Loading:** Stores the combined output in MinIO.
+## Things worth knowing before you reuse this
 
-## Prerequisites
+- **The city tasks do not run in parallel yet.** They are independent tasks, but the DAG sets `max_active_tasks=1`, so Airflow runs them one at a time. Raise that value to run them together.
+- **Debug mode is on.** `DEBUG_MODE = True` and `MAX_ROWS = 500` make the combine step read only 500 rows per city. Set `DEBUG_MODE = False` for full data.
+- **There is no database load.** `Load_Data` only logs a message. The PostgreSQL service stores Airflow's own metadata, not the output.
+- **Traffic and vehicle labels are generated by rules**, not measured (see `dags/mock/`). Traffic is a time-of-day proxy.
+- `data_transformation.py` contains `DataAligner`, which maps the Amazon delivery dataset onto the same schema. The current DAG does not call it.
 
-- Docker and Docker Compose
-- Python 3.8+
-- MinIO (S3-compatible storage)
-- PostgreSQL
+## Run it locally
 
-## Setup Instructions
+1. Clone and create a `.env` file:
 
-1. **Clone the Repository**:
    ```bash
    git clone https://github.com/Muhammad-Hamza-Khan-03/NexusDrive-ETL-pipeline-Airflow.git
    cd NexusDrive-ETL-pipeline-Airflow
+   printf "AIRFLOW_UID=50000\nAIRFLOW_PROJ_DIR=.\nENV_FILE_PATH=.env\n" > .env
    ```
 
-2. **Configure Environment Variables**:
-   Create a `.env` file in the project root with the following variables:
-   ```
-   AIRFLOW_UID=50000
-   AIRFLOW_PROJ_DIR=.
-   ENV_FILE_PATH=.env
-   ```
+2. Start the stack:
 
-3. **Build and Start the Services**:
    ```bash
    docker-compose up --build
    ```
 
-4. **Access Airflow**:
-   Open your browser and navigate to `http://localhost:8080`. Sign in with the local credentials configured for your development stack. Do not expose this development instance publicly.
+   Airflow UI: http://localhost:8080 · MinIO console: http://localhost:9001 (local development credentials are set in `docker-compose.yaml`; do not expose this stack publicly).
 
-   ![Airflow UI](images/Screenshot%20from%202025-11-05%2007-16-09.png)
+3. In MinIO, create the bucket `pickup-delivery` and upload:
+   - `Pickup_and_delivery_data/delivery/delivery_<city>.csv` for each city
+   - `Pickup_and_delivery_data/weather/<city>_weather.csv` for each city
 
-5. **Upload Data to MinIO**:
-   - Ensure that delivery and weather data files are uploaded to the appropriate MinIO buckets.
+4. In Airflow, add an **Amazon Web Services** connection named `minio_default` with your MinIO access key and secret, and `{"endpoint_url": "http://minio:9000"}` in Extra.
 
-6. **Trigger the DAG**:
-   - In the Airflow UI, trigger the `etl_delivery_pipeline` DAG.
+5. Trigger the `etl_delivery_pipeline` DAG and check `Final/combined_enriched.csv` in MinIO.
 
-## Project Structure
+## Screenshots
+
+| | |
+|---|---|
+| ![DAG graph in the Airflow UI](images/Screenshot%20from%202025-11-05%2007-15-36.png) | ![DAG run view](images/Screenshot%20from%202025-11-05%2007-41-24.png) |
+| DAG graph | Task run view |
+
+## Project layout
 
 ```
-NexusDrive-ETL-pipeline-Airflow/
-├── dags/                    # Airflow DAG definitions
-│   ├── nexus_drive_etl_pipeline_DAG.py
-│   ├── data_ingest.py       # Data ingestion module
-│   ├── data_transformation.py  # Data transformation module
-│   └── mock/                # Mock data generators
-├── docker-compose.yaml      # Docker Compose configuration
-├── Dockerfile              # Docker image definition
-├── config/                 # Airflow configuration files
-├── plugins/                # Custom Airflow plugins
-├── logs/                   # Airflow execution logs
-└── images/                 # Documentation images
+dags/nexus_drive_etl_pipeline_DAG.py   DAG, tasks and MinIO paths
+dags/data_ingest.py                    load files, join weather, add traffic and vehicle labels
+dags/data_transformation.py            schema alignment for the Amazon dataset (not wired in yet)
+dags/mock/                             weather and traffic label rules
+docker-compose.yaml                    Airflow (Celery), PostgreSQL, Redis, Flower, MinIO
+Dockerfile                             Airflow image with extra Python packages
+config/airflow.cfg                     Airflow configuration
 ```
 
-## Key Components
+## What this project shows
 
-- **MinIO**: Used as the storage backend for delivery and weather data.
-- **PostgreSQL:** Holds Airflow’s metadata in the local stack, not the combined output.
-- **Airflow**: Orchestrates the ETL pipeline.
-
-## Usage
-
-1. Upload the required data files to MinIO:
-   - Delivery data: `Pickup_and_delivery_data/delivery/delivery_<city>.csv`
-   - Weather data: `Pickup_and_delivery_data/weather/<city>_weather.csv`
-   - Amazon delivery data: `Pickup_and_delivery_data/delivery/amazon_delivery.csv`
-
-2. Trigger the DAG in the Airflow UI.
-
-3. Monitor the DAG execution and verify the combined CSV in MinIO.
-
-   ![DAG Execution View](images/Screenshot%20from%202025-11-05%2007-41-24.png)
-
-### Pipeline Execution Flow
-
-The pipeline processes data for multiple cities (jl, yt, hz, cq, sh) in parallel:
-- **Extract**: Downloads delivery and weather data from MinIO for each city
-- **Transform**: Enriches delivery data with weather conditions, traffic patterns, and vehicle information
-- **Load:** Combines the enriched city datasets and saves the CSV in MinIO
-
-Each city is processed independently in parallel, without implying a production throughput benchmark.
-
-## Contributing
-
-Contributions are welcome! Please fork the repository and submit a pull request.
+- Writing an Airflow DAG with task groups, XCom and object-storage hooks.
+- Running a multi-service Airflow deployment locally with Docker Compose.
+- Building a reproducible feature table (with a computed target) for a machine learning model.
 
 ## License
 
-This project is licensed under the Apache License 2.0. See the [LICENSE](http://www.apache.org/licenses/LICENSE-2.0) file for details.
+Apache License 2.0 (stated by the author; a LICENSE file has not been added yet).
+
+## Author
+
+Muhammad Hamza Khan, Full-Stack AI Engineer, Lahore, Pakistan · [Portfolio](https://muhammadhamzakhan.vercel.app/) · [LinkedIn](https://www.linkedin.com/in/muhammadhamzakhan/) · [GitHub](https://github.com/Muhammad-Hamza-Khan-03)
